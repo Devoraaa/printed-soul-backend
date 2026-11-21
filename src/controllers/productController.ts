@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from "express"
+﻿import { Request, Response, NextFunction } from "express"
 import { Product } from "../models/Product"
 import { ApiError } from "../api/ApiError"
 import { ApiResponse } from "../api/ApiResponse"
@@ -15,124 +15,104 @@ const slugify = (text: string) =>
   text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")
 
 export const getProducts = asyncHandler(async (req: Request, res: Response) => {
-  // Include products that are active OR have no status field set (backward compat with pre-status products)
-  let baseQuery = Product.find({ isActive: true, $or: [{ status: "active" }, { status: { $exists: false } }, { status: null }] })
+  const page = parseInt(req.query.page as string) || 1
+  const limit = parseInt(req.query.limit as string) || 20
+  const skip = (page - 1) * limit
+  const groupByDesign = req.query.groupByDesign === "true"
+  const hasDeviceModelFilter = !!req.query.deviceModel
+
+  // Build base match filter
+  const matchStage: any = {
+    isActive: true,
+    $or: [{ status: "active" }, { status: { $exists: false } }, { status: null }]
+  }
+
+  // Search filter
+  if (req.query.search) {
+    const searchString = req.query.search as string
+    const words = searchString.split(" ").filter(w => w.length > 2)
+    const searchRegexes = words.length > 0 ? words.map(w => new RegExp(w, "i")) : [new RegExp(searchString, "i")]
+    const [devices, brands] = await Promise.all([
+      mongoose.model("DeviceModel").find({ $or: searchRegexes.flatMap(r => [{ name: r }, { displayName: r }]) }).select("_id"),
+      mongoose.model("Brand").find({ name: { $in: searchRegexes } }).select("_id")
+    ])
+    const fullRegex = new RegExp(searchString, "i")
+    const orConditions: any[] = [{ name: fullRegex }, { description: fullRegex }, { tags: fullRegex }]
+    if (devices.length > 0) orConditions.push({ deviceModels: { $in: devices.map((d: any) => d._id) } })
+    if (brands.length > 0) orConditions.push({ brand: { $in: brands.map((b: any) => b._id) } })
+    matchStage.$and = [{ $or: orConditions }]
+  }
+
+  // Category filter (parent -> includes children)
+  if (req.query.category) {
+    const { Category } = await import("../models/Category")
+    const catId = req.query.category as string
+    const parentCat = await Category.findOne({ $or: [{ _id: mongoose.isValidObjectId(catId) ? catId : null }, { slug: catId }], isActive: true })
+    if (parentCat) {
+      const children = await Category.find({ parentCategory: parentCat._id, isActive: true }).select("_id")
+      matchStage.category = { $in: [parentCat._id, ...children.map((c: any) => c._id)] }
+    } else if (mongoose.isValidObjectId(catId)) {
+      matchStage.category = new mongoose.Types.ObjectId(catId)
+    }
+  }
+
+  // Brand filter
+  if (req.query.brand) {
+    const brandIdOrSlug = req.query.brand as string
+    const brandDoc = await mongoose.model("Brand").findOne({ $or: [{ _id: mongoose.isValidObjectId(brandIdOrSlug) ? brandIdOrSlug : null }, { slug: brandIdOrSlug }] })
+    if (brandDoc) matchStage.brand = brandDoc._id
+    else if (mongoose.isValidObjectId(brandIdOrSlug)) matchStage.brand = new mongoose.Types.ObjectId(brandIdOrSlug)
+  }
+
+  // Device Model filter
+  if (req.query.deviceModel) {
+    const dmIdOrSlug = req.query.deviceModel as string
+    const dmDoc = await mongoose.model("DeviceModel").findOne({ $or: [{ _id: mongoose.isValidObjectId(dmIdOrSlug) ? dmIdOrSlug : null }, { slug: dmIdOrSlug }] })
+    if (dmDoc) matchStage.deviceModels = { $in: [dmDoc._id] }
+    else if (mongoose.isValidObjectId(dmIdOrSlug)) matchStage.deviceModels = { $in: [new mongoose.Types.ObjectId(dmIdOrSlug)] }
+  }
+
+  // Price Range filter
+  if (req.query.minPrice || req.query.maxPrice) {
+    matchStage.price = {}
+    if (req.query.minPrice) matchStage.price.$gte = Number(req.query.minPrice)
+    if (req.query.maxPrice) matchStage.price.$lte = Number(req.query.maxPrice)
+  }
+
+  // groupByDesign=true + no deviceModel -> 1 card per designSlug
+  if (groupByDesign && !hasDeviceModelFilter) {
+    const pipeline: any[] = [
+      { $match: matchStage },
+      { $sort: { createdAt: -1 } },
+      { $group: { _id: { $ifNull: ["$designSlug", { $toString: "$_id" }] }, doc: { $first: "$$ROOT" } } },
+      { $replaceRoot: { newRoot: "$doc" } },
+      { $sort: { createdAt: -1 } },
+    ]
+    const countResult = await Product.aggregate([...pipeline, { $count: "total" }])
+    const total = countResult[0]?.total || 0
+    pipeline.push({ $skip: skip }, { $limit: limit })
+    const rawProducts = await Product.aggregate(pipeline)
+    const products = await Product.populate(rawProducts, [
+      { path: "category", select: "name slug parentCategory" },
+      { path: "brand", select: "name slug" },
+      { path: "deviceModels", select: "name slug displayName" },
+      { path: "images", select: "url" },
+    ])
+    return res.json(ApiResponse.success(products, "Products retrieved", { total, page, limit }))
+  }
+
+  // Normal (non-grouped) query
+  const total = await Product.countDocuments(matchStage)
+  const products = await Product.find(matchStage)
     .populate("category", "name slug parentCategory")
     .populate("brand", "name slug")
     .populate("deviceModels", "name slug displayName")
     .populate("images", "url")
+    .sort("-createdAt")
+    .skip(skip)
+    .limit(limit)
 
-  const queryObj = { ...req.query }
-
-  if (queryObj.search) {
-    const searchString = queryObj.search as string;
-    
-    // Split search into words to match brands/devices more loosely
-    const words = searchString.split(' ').filter(w => w.length > 2);
-    const searchRegexes = words.length > 0 ? words.map(w => new RegExp(w, "i")) : [new RegExp(searchString, "i")];
-
-    // Find matching device models or brands
-    const [devices, brands] = await Promise.all([
-      mongoose.model("DeviceModel").find({
-        $or: searchRegexes.flatMap(r => [{ name: r }, { displayName: r }])
-      }).select("_id"),
-      mongoose.model("Brand").find({
-        name: { $in: searchRegexes }
-      }).select("_id")
-    ])
-
-    const deviceIds = devices.map(d => d._id)
-    const brandIds = brands.map(b => b._id)
-
-    // Also match the full string for name/desc/tags
-    const fullRegex = new RegExp(searchString, "i");
-
-    const orConditions: any[] = [
-      { name: fullRegex },
-      { description: fullRegex },
-      { tags: fullRegex }
-    ];
-
-    if (deviceIds.length > 0) orConditions.push({ deviceModels: { $in: deviceIds } });
-    if (brandIds.length > 0) orConditions.push({ brand: { $in: brandIds } });
-
-    baseQuery = baseQuery.find({ $and: [{ $or: orConditions }] } as any)
-    delete queryObj.search // handled manually
-  }
-
-  // ── Parent Category → include all subcategories automatically ──────────
-  if (queryObj.category) {
-    const { Category } = await import("../models/Category")
-    const catId = queryObj.category as string
-    const parentCat = await Category.findOne({ $or: [{ _id: mongoose.isValidObjectId(catId) ? catId : null }, { slug: catId }], isActive: true })
-    if (parentCat) {
-      const children = await Category.find({ parentCategory: parentCat._id, isActive: true }).select("_id")
-      const allCategoryIds = [parentCat._id, ...children.map(c => c._id)]
-      baseQuery = baseQuery.find({ category: { $in: allCategoryIds } } as any)
-    } else if (mongoose.isValidObjectId(catId)) {
-      baseQuery = baseQuery.find({ category: catId } as any)
-    }
-    delete queryObj.category
-  }
-
-  // Brand filter
-  if (queryObj.brand) {
-    const brandIdOrSlug = queryObj.brand as string
-    const brandDoc = await mongoose.model("Brand").findOne({
-      $or: [
-        { _id: mongoose.isValidObjectId(brandIdOrSlug) ? brandIdOrSlug : null },
-        { slug: brandIdOrSlug }
-      ]
-    })
-    if (brandDoc) {
-      baseQuery = baseQuery.find({ brand: brandDoc._id } as any)
-    } else if (mongoose.isValidObjectId(brandIdOrSlug)) {
-      baseQuery = baseQuery.find({ brand: brandIdOrSlug } as any)
-    }
-    delete queryObj.brand
-  }
-
-  // Device Model filter
-  if (queryObj.deviceModel) {
-    const dmIdOrSlug = queryObj.deviceModel as string
-    const dmDoc = await mongoose.model("DeviceModel").findOne({
-      $or: [
-        { _id: mongoose.isValidObjectId(dmIdOrSlug) ? dmIdOrSlug : null },
-        { slug: dmIdOrSlug }
-      ]
-    })
-    if (dmDoc) {
-      baseQuery = baseQuery.find({ deviceModels: { $in: [dmDoc._id] } } as any)
-    } else if (mongoose.isValidObjectId(dmIdOrSlug)) {
-      baseQuery = baseQuery.find({ deviceModels: { $in: [dmIdOrSlug] } } as any)
-    }
-    delete queryObj.deviceModel
-  }
-
-  // ── Price Range filter ──────────────────────────────────────────────────
-  if (queryObj.minPrice || queryObj.maxPrice) {
-    const priceFilter: any = {}
-    if (queryObj.minPrice) priceFilter.$gte = Number(queryObj.minPrice)
-    if (queryObj.maxPrice) priceFilter.$lte = Number(queryObj.maxPrice)
-    baseQuery = baseQuery.find({ price: priceFilter } as any)
-    delete queryObj.minPrice
-    delete queryObj.maxPrice
-  }
-
-  const features = new QueryFeatures(baseQuery as any, queryObj)
-  features.filter().sort().limitFields()
-
-  const countQuery = features.query.clone()
-  const total = await countQuery.countDocuments()
-
-  features.paginate()
-  const products = await features.query
-
-  res.json(ApiResponse.success(products, "Products retrieved", {
-    total,
-    page: parseInt(req.query.page as string) || 1,
-    limit: parseInt(req.query.limit as string) || 10,
-  }))
+  res.json(ApiResponse.success(products, "Products retrieved", { total, page, limit }))
 })
 
 export const getProductBySlug = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
