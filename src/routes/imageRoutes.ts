@@ -1,10 +1,12 @@
 import { Router } from "express"
-import { uploadImage, uploadImages, serveImage, deleteImage } from "../controllers/imageController"
+import { uploadImage, uploadImages, downloadImage,serveImage, deleteImage } from "../controllers/imageController"
 import { protect, authorize } from "../middlewares/authMiddleware"
 import { upload } from "../utils/upload"
 
 const router = Router()
 
+router.get("/:id/download", protect, authorize("admin", "superadmin"), downloadImage)
+router.get("/:id", serveImage)
 // Public: serve image
 router.get("/:id", serveImage)
 
