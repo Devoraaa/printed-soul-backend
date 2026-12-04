@@ -29,7 +29,7 @@ import botRoutes from "./routes/botRoutes"
 import socialPostRoutes from "./routes/socialPostRoutes"
 import sitemapRoutes from "./routes/sitemapRoutes"
 import contactRoutes from "./routes/contactRoutes"
-
+import customDesignRoutes from "./routes/customDesignRoutes"
 // Initialize background workers
 import "./workers/mockupWorker"
 
@@ -120,6 +120,7 @@ app.use("/api/social-posts", socialPostRoutes)
 app.use("/api/contact", contactRoutes)
 app.use("/api", sitemapRoutes)
 app.use("/", sitemapRoutes)
+app.use("/api/custom", customDesignRoutes)
 
 // ── 404 ───────────────────────────────────────────────────────────────────
 app.use("*", (req: Request, res: Response) => {

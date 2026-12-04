@@ -1,8 +1,8 @@
 import mongoose from "mongoose"
 import dotenv from "dotenv"
-import bcrypt from "bcryptjs"
 import { User } from "./models/User"
 import path from "path"
+
 
 dotenv.config({ path: path.resolve(__dirname, "../.env") })
 
@@ -17,13 +17,11 @@ const seedAdmin = async () => {
       process.exit(0)
     }
 
-    const salt = await bcrypt.genSalt(10)
-    const hashedPassword = await bcrypt.hash("Admin@123", salt)
 
     await User.create({
       name: "Super Admin",
       email: "admin@printedsoulstore.in",
-      password: hashedPassword,
+      password: "Admin@123",
       phone: "9999999999",
       role: "superadmin",
       isVerified: true
