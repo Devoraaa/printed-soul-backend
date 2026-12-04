@@ -12,12 +12,29 @@ export interface IAddress {
   isDefault: boolean
 }
 
+export interface ICustomDesignOrder {
+  imageId?: mongoose.Types.ObjectId
+  imageUrl?: string
+  previewUrl?: string
+  tempFilename?: string
+  previewFilename?: string
+  originalName?: string
+  mimeType?: string
+  size?: number
+  productType?: "phone-cover" | "2d-product" | "upload-only"
+  categoryName?: string
+  targetId?: string
+  targetName?: string
+  caseType?: string
+}
 export interface IOrderItem {
-  product: mongoose.Types.ObjectId
+  product?: mongoose.Types.ObjectId
+  isCustom?: boolean
   name: string
   price: number
   quantity: number
   image?: string
+  customDesign?: ICustomDesignOrder
 }
 
 export type OrderStatus = "pending" | "processing" | "packed" | "shipped" | "delivered" | "cancelled"
@@ -68,11 +85,27 @@ const addressSchema = new Schema<IAddress>(
 
 const orderItemSchema = new Schema<IOrderItem>(
   {
-    product: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+    product: { type: Schema.Types.ObjectId, ref: "Product", required: false },
+    isCustom: { type: Boolean, default: false },
     name: { type: String, required: true },
     price: { type: Number, required: true },
     quantity: { type: Number, required: true, min: 1 },
     image: { type: String },
+    customDesign: {
+      imageId: { type: Schema.Types.ObjectId, ref: "Image" },
+      imageUrl: { type: String },
+      previewUrl: { type: String },
+      tempFilename: { type: String },
+      previewFilename: { type: String },
+      originalName: { type: String },
+      mimeType: { type: String },
+      size: { type: Number },
+      productType: { type: String },
+      categoryName: { type: String },
+      targetId: { type: String },
+      targetName: { type: String },
+      caseType: { type: String },
+    },
   },
   { _id: false }
 )

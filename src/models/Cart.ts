@@ -1,7 +1,25 @@
 import mongoose, { Schema, Document } from "mongoose"
 
+export interface ICustomDesignCart {
+  tempFilename: string
+  originalName: string
+  mimeType: string
+  size: number
+  previewFilename?: string
+  previewUrl?: string
+  productType: "phone-cover" | "2d-product" | "upload-only"
+  categoryName?: string
+  targetId?: string
+  targetName?: string
+  caseType?: string
+}
+
 export interface ICartItem {
-  product: mongoose.Types.ObjectId
+  _id?: mongoose.Types.ObjectId
+  product?: mongoose.Types.ObjectId
+  isCustom?: boolean
+  name?: string
+  customDesign?: ICustomDesignCart
   quantity: number
   price: number
 }
@@ -13,14 +31,26 @@ export interface ICart extends Document {
   updatedAt: Date
 }
 
-const cartItemSchema = new Schema<ICartItem>(
-  {
-    product: { type: Schema.Types.ObjectId, ref: "Product", required: true },
-    quantity: { type: Number, required: true, min: 1, default: 1 },
-    price: { type: Number, required: true, min: 0 },
+const cartItemSchema = new Schema<ICartItem>({
+  product: { type: Schema.Types.ObjectId, ref: "Product", required: false },
+  isCustom: { type: Boolean, default: false },
+  name: { type: String },
+  customDesign: {
+    tempFilename: { type: String },
+    originalName: { type: String },
+    mimeType: { type: String },
+    size: { type: Number },
+    previewFilename: { type: String },
+    previewUrl: { type: String },
+    productType: { type: String, enum: ["phone-cover", "2d-product", "upload-only"] },
+    categoryName: { type: String },
+    targetId: { type: String },
+    targetName: { type: String },
+    caseType: { type: String },
   },
-  { _id: false }
-)
+  quantity: { type: Number, required: true, min: 1, default: 1 },
+  price: { type: Number, required: true, min: 0 },
+})
 
 const cartSchema = new Schema<ICart>(
   {

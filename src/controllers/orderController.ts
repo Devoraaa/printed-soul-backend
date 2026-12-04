@@ -13,7 +13,7 @@ import { delhiveryService } from "../services/delhiveryService"
 import { streamInvoicePdf } from "../services/invoiceService"
 import { User } from "../models/User"
 import mongoose from "mongoose"
-
+import { promoteCustomImagesForOrder, resolveCustomDesignTarget } from "./customDesignController"
 // Customer & Guest: Create Order (Prepaid via PayU only)
 export const createOrder = asyncHandler(async (req: any, res: Response, next: NextFunction) => {
   const { items: guestItems, shippingAddress: guestAddress, shippingAddressId, notes, guestEmail, guestName, guestPhone } = req.body
@@ -48,10 +48,14 @@ export const createOrder = asyncHandler(async (req: any, res: Response, next: Ne
     cartDoc = await Cart.findOne({ user: userId }).populate("items.product")
     if (cartDoc) {
       orderItemsRaw = cartDoc.items.map((i: any) => ({
-        productId: i.product._id,
-        quantity: i.quantity,
-        productObj: i.product
-      }))
+      productId: i.product?._id,
+      quantity: i.quantity,
+      price: i.price,
+      productObj: i.product,
+      isCustom: i.isCustom,
+      name: i.name,
+      customDesign: i.customDesign,
+}))
     }
   }
 
@@ -60,19 +64,33 @@ export const createOrder = asyncHandler(async (req: any, res: Response, next: Ne
   }
 
   const items: any[] = []
-  for (const rawItem of orderItemsRaw) {
-    const product = rawItem.productObj || await Product.findById(rawItem.productId || rawItem.product)
-    if (!product) return next(new ApiError(404, "Product not found"))
-    if (product.stock < rawItem.quantity) {
-      return next(new ApiError(400, `Insufficient stock for ${product.name}`))
-    }
+for (const rawItem of orderItemsRaw) {
+  if (rawItem.isCustom && rawItem.customDesign) {
+    const { price: resolvedPrice, name: resolvedName } = await resolveCustomDesignTarget(rawItem.customDesign)
+
     items.push({
-      product: product._id,
-      name: product.name,
-      price: product.price,
-      quantity: rawItem.quantity,
+      isCustom: true,
+      name: resolvedName,
+      price: resolvedPrice,
+      quantity: rawItem.quantity || 1,
+      image: rawItem.customDesign.previewUrl || `/uploads/temp/${rawItem.customDesign.tempFilename}`,
+      customDesign: rawItem.customDesign,
     })
+    continue
   }
+
+  const product = rawItem.productObj || await Product.findById(rawItem.productId || rawItem.product)
+  if (!product) return next(new ApiError(404, "Product not found"))
+  if (product.stock < rawItem.quantity) {
+    return next(new ApiError(400, `Insufficient stock for ${product.name}`))
+  }
+  items.push({
+    product: product._id,
+    name: product.name,
+    price: product.price,
+    quantity: rawItem.quantity,
+  })
+}
 
   const itemsTotal = items.reduce((sum, i) => sum + i.price * i.quantity, 0)
   const shippingCharge = itemsTotal >= 499 ? 0 : 49
@@ -113,11 +131,11 @@ export const createOrder = asyncHandler(async (req: any, res: Response, next: Ne
     status: "pending",
   })
 
-  for (const item of items) {
-    await Product.findByIdAndUpdate(item.product, {
-      $inc: { stock: -item.quantity },
-    })
+ for (const item of items) {
+  if (!item.isCustom && item.product) {
+    await Product.findByIdAndUpdate(item.product, { $inc: { stock: -item.quantity } })
   }
+}
 
   if (userId) {
     await Cart.findOneAndUpdate({ user: userId }, { $set: { items: [], totalAmount: 0 } }).catch(() => {})
@@ -228,7 +246,7 @@ export const handlePayuCallback = asyncHandler(async (req: Request, res: Respons
       console.error("Delhivery auto-push error:", delErr.message)
     }
     // ────────────────────────────────────────────────────────────────────
-
+    await promoteCustomImagesForOrder(order)
     await order.save()
 
     const user = order.user as any
@@ -293,8 +311,10 @@ export const cancelOrder = asyncHandler(async (req: any, res: Response, next: Ne
   order.statusHistory.push({ status: "cancelled", timestamp: new Date(), note: fullReason })
 
   // Restore stock
-  for (const item of order.items) {
-    await Product.findByIdAndUpdate(item.product, { $inc: { stock: item.quantity } })
+    for (const item of order.items) {
+    if (item.product) {
+      await Product.findByIdAndUpdate(item.product, { $inc: { stock: item.quantity } })
+    }
   }
 
   // Cancel shipment on Delhivery if AWB exists

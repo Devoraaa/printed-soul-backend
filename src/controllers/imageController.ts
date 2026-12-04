@@ -57,3 +57,26 @@ export const deleteImage = asyncHandler(async (req: Request, res: Response, next
   await image.deleteOne()
   res.json(ApiResponse.success({}, "Image deleted"))
 })
+
+// Download original full-quality image (admin)
+export const downloadImage = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  const image = await Image.findById(req.params.id)
+  if (!image) return next(new ApiError(404, "Image not found"))
+
+  if (image.url && image.url.startsWith("/uploads")) {
+    const uploadDir = getUploadDir()
+    const filepath = path.join(uploadDir, image.url.replace(/^\/uploads\/?/, ""))
+    if (!fs.existsSync(filepath)) {
+      return next(new ApiError(404, "Image file not found on disk"))
+    }
+    return res.download(filepath, image.filename)
+  }
+
+  if (image.data) {
+    res.set("Content-Type", image.contentType)
+    res.set("Content-Disposition", `attachment; filename="${encodeURIComponent(image.filename)}"`)
+    return res.send(image.data)
+  }
+
+  return next(new ApiError(404, "Image data missing"))
+})
