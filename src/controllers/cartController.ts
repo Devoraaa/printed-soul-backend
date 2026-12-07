@@ -27,12 +27,13 @@ export const addToCart = asyncHandler(async (req: any, res: Response, next: Next
 
     // Resolve price & name securely from DB (never trust price from client)
     const { price: resolvedPrice, name: resolvedName } = await resolveCustomDesignTarget(customDesign)
+    const parsedQuantity = Math.max(1, parseInt(quantity, 10) || 1)
 
     cart.items.push({
       isCustom: true,
       name: resolvedName,
       customDesign,
-      quantity: parseInt(quantity) || 1,
+      quantity: parsedQuantity,
       price: resolvedPrice,
     })
 

@@ -67,12 +67,13 @@ export const createOrder = asyncHandler(async (req: any, res: Response, next: Ne
 for (const rawItem of orderItemsRaw) {
   if (rawItem.isCustom && rawItem.customDesign) {
     const { price: resolvedPrice, name: resolvedName } = await resolveCustomDesignTarget(rawItem.customDesign)
+    const qty = Math.max(1, parseInt(rawItem.quantity, 10) || 1)
 
     items.push({
       isCustom: true,
       name: resolvedName,
       price: resolvedPrice,
-      quantity: rawItem.quantity || 1,
+      quantity: qty,
       image: rawItem.customDesign.previewUrl || `/uploads/temp/${rawItem.customDesign.tempFilename}`,
       customDesign: rawItem.customDesign,
     })

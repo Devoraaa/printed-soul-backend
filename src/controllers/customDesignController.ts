@@ -11,6 +11,7 @@ import { ProductTemplate } from "../models/ProductTemplate"
 import { Category } from "../models/Category"
 import { Brand } from "../models/Brand"
 import { Image } from "../models/Image"
+import { Product } from "../models/Product"
 
 export const getTempUploadDir = () => {
   const dir = path.join(getUploadDir(), "temp")
@@ -36,9 +37,45 @@ export const getCustomDesignOptions = asyncHandler(async (_req: Request, res: Re
     ProductTemplate.find({ isActive: true }).populate("category", "name slug image").sort("name"),
   ])
 
+  const [categoriesWithPrice, devicesWithPrice, productTemplatesWithPrice] = await Promise.all([
+    Promise.all(
+      categories.map(async (c) => ({
+        ...c.toObject(),
+        basePrice: await getCustomUnitPrice({ type: "upload-only", targetId: c._id.toString() }),
+      }))
+    ),
+    Promise.all(
+      devices.map(async (d) => ({
+        ...d.toObject(),
+        basePrice: await getCustomUnitPrice({
+          type: "phone-cover",
+          targetId: d._id.toString(),
+          prefetched: { device: d },
+        }),
+      }))
+    ),
+    Promise.all(
+      productTemplates.map(async (t) => ({
+        ...t.toObject(),
+        basePrice: await getCustomUnitPrice({
+          type: "2d-product",
+          targetId: t._id.toString(),
+          prefetched: { template: t },
+        }),
+      }))
+    ),
+  ])
+
+
+
   res.json(
     ApiResponse.success(
-      { categories, brands, devices, productTemplates },
+      {
+        categories: categoriesWithPrice,
+        brands,
+        devices: devicesWithPrice,
+        productTemplates: productTemplatesWithPrice,
+      },
       "Custom design options retrieved"
     )
   )
@@ -199,35 +236,73 @@ export async function promoteCustomImagesForOrder(order: any): Promise<void> {
 
 
 /**
+ * Shared helper for getOptions, Cart & Order: resolves authoritative unit price
+ * from DeviceModel, ProductTemplate, or Category (e.g. Mugs/Tumblers).
+ */
+export async function getCustomUnitPrice({
+  type,
+  targetId,
+  prefetched,
+}: {
+  type: "phone-cover" | "2d-product" | "upload-only" | string
+  targetId: string
+  prefetched?: { device?: { basePrice?: number }; template?: { basePrice?: number } }
+}): Promise<number> {
+  if (type === "phone-cover") {
+    const device = prefetched?.device ?? (await DeviceModel.findById(targetId).select("basePrice"))
+    if (!device) throw new ApiError(404, "Phone model not found")
+    return device.basePrice || 499
+  }
+
+  const template = prefetched?.template ?? (await ProductTemplate.findById(targetId).select("basePrice"))
+  if (template) {
+    return template.basePrice || 499
+  }
+
+  const category = await Category.findById(targetId).select("_id")
+  if (category) {
+    const sampleProduct = await Product.findOne({ category: category._id, isActive: true }).select("price")
+    return sampleProduct?.price || 499
+  }
+
+  throw new ApiError(404, "Selected custom product not found")
+}
+
+/**
  * Shared helper for Cart & Order: resolves authoritative price & item name
  * from DeviceModel, ProductTemplate, or Category (e.g. Mugs/Tumblers).
  */
 export async function resolveCustomDesignTarget(customDesign: any): Promise<{ price: number; name: string }> {
+  const price = await getCustomUnitPrice({
+    type: customDesign.productType,
+    targetId: customDesign.targetId,
+  })
+
   if (customDesign.productType === "phone-cover") {
-    const device = await DeviceModel.findById(customDesign.targetId)
+    const device = await DeviceModel.findById(customDesign.targetId).select("displayName")
     if (!device) throw new ApiError(404, "Phone model not found")
     const caseLabel = customDesign.caseType ? ` (${customDesign.caseType})` : ""
     return {
-      price: device.basePrice || 499,
+      price,
       name: `Custom Phone Cover - ${device.displayName}${caseLabel}`,
     }
   }
 
-  const template = await ProductTemplate.findById(customDesign.targetId).populate("category", "name")
+  const template = await ProductTemplate.findById(customDesign.targetId)
+    .select("name displayName category")
+    .populate("category", "name")
   if (template) {
     const catName = (template.category as any)?.name || customDesign.categoryName || "Custom"
     return {
-      price: template.basePrice || 499,
+      price,
       name: `Custom ${catName} - ${template.displayName || template.name}`,
     }
   }
 
-  const category = await Category.findById(customDesign.targetId)
+  const category = await Category.findById(customDesign.targetId).select("name")
   if (category) {
-    const { Product } = await import("../models/Product")
-    const sampleProduct = await Product.findOne({ category: category._id, isActive: true }).select("price")
     return {
-      price: sampleProduct?.price || 499,
+      price,
       name: `Custom ${category.name}`,
     }
   }
