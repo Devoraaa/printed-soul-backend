@@ -13,7 +13,7 @@ import { delhiveryService } from "../services/delhiveryService"
 import { streamInvoicePdf } from "../services/invoiceService"
 import { User } from "../models/User"
 import mongoose from "mongoose"
-import { promoteCustomImagesForOrder, resolveCustomDesignTarget } from "./customDesignController"
+import { promoteCustomImagesForOrder, resolveCustomDesignTarget, cleanupTempCustomFiles } from "./customDesignController"
 // Customer & Guest: Create Order (Prepaid via PayU only)
 export const createOrder = asyncHandler(async (req: any, res: Response, next: NextFunction) => {
   const { items: guestItems, shippingAddress: guestAddress, shippingAddressId, notes, guestEmail, guestName, guestPhone } = req.body
@@ -264,6 +264,12 @@ export const handlePayuCallback = asyncHandler(async (req: Request, res: Respons
       note: "PayU Payment failed or cancelled",
     })
     await order.save()
+
+    for (const item of order.items || []) {
+      if (item.isCustom && item.customDesign && !item.customDesign.imageId) {
+        cleanupTempCustomFiles(item.customDesign.tempFilename, item.customDesign.previewFilename).catch(() => {})
+      }
+    }
 
     return res.redirect(`${clientOrigin}/track?query=${order.orderNumber}&payment=failed`)
   }

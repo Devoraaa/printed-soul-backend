@@ -4,7 +4,7 @@ import { Product } from "../models/Product"
 import { ApiError } from "../api/ApiError"
 import { ApiResponse } from "../api/ApiResponse"
 import { asyncHandler } from "../api/asyncHandler"
-import { resolveCustomDesignTarget } from "./customDesignController"
+import { resolveCustomDesignTarget, cleanupTempCustomFiles } from "./customDesignController"
 
 export const getCart = asyncHandler(async (req: any, res: Response) => {
   const cart = await Cart.findOne({ user: req.user.id })
@@ -92,15 +92,32 @@ export const removeFromCart = asyncHandler(async (req: any, res: Response, next:
   if (!cart) return next(new ApiError(404, "Cart not found"))
 
   const targetId = req.params.productId
+  const removedItems = cart.items.filter(
+    (i) => i._id?.toString() === targetId || (i.product && i.product.toString() === targetId)
+  )
   cart.items = cart.items.filter(
     (i) => i._id?.toString() !== targetId && (!i.product || i.product.toString() !== targetId)
   )
   await cart.save()
+
+  for (const item of removedItems) {
+    if (item.isCustom && item.customDesign) {
+      cleanupTempCustomFiles(item.customDesign.tempFilename, item.customDesign.previewFilename).catch(() => {})
+    }
+  }
+
   res.json(ApiResponse.success(cart, "Item removed from cart"))
 })
 
 export const clearCart = asyncHandler(async (req: any, res: Response) => {
   const cart = await Cart.findOne({ user: req.user.id })
-  if (cart) { cart.items = []; await cart.save() }
+  if (cart) {
+    const customItems = cart.items.filter((i) => i.isCustom && i.customDesign)
+    cart.items = []
+    await cart.save()
+    for (const item of customItems) {
+      cleanupTempCustomFiles(item.customDesign?.tempFilename, item.customDesign?.previewFilename).catch(() => {})
+    }
+  }
   res.json(ApiResponse.success({}, "Cart cleared"))
 })

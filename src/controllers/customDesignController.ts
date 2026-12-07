@@ -182,6 +182,31 @@ export const generateCustomPreview = asyncHandler(async (req: Request, res: Resp
 })
 
 
+/**
+ * 4. DELETE /api/custom/temp
+ * Deletes temporary uploaded/preview files when customer discards or replaces a design.
+ */
+/**
+ * Safely deletes temporary upload/preview files from uploads/temp/.
+ */
+export async function cleanupTempCustomFiles(tempFilename?: string, previewFilename?: string): Promise<void> {
+  const tempDir = getTempUploadDir()
+  for (const name of [tempFilename, previewFilename]) {
+    if (!name) continue
+    const safeName = path.basename(name)
+    const filePath = path.join(tempDir, safeName)
+    if (fs.existsSync(filePath)) {
+      await fs.promises.unlink(filePath).catch(() => {})
+    }
+  }
+}
+
+export const discardTempCustomFiles = asyncHandler(async (req: Request, res: Response) => {
+  const { tempFilename, previewFilename } = req.body || {}
+  await cleanupTempCustomFiles(tempFilename, previewFilename)
+  res.json(ApiResponse.success({}, "Temporary custom design files discarded"))
+})
+
 export async function promoteCustomImagesForOrder(order: any): Promise<void> {
   const tempDir = getTempUploadDir()
   const permDir = getCustomOrdersDir()

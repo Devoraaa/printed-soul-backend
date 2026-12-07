@@ -7,6 +7,7 @@ import {
   getCustomDesignOptions,
   uploadTempCustomImage,
   generateCustomPreview,
+  discardTempCustomFiles,
   getTempUploadDir,
 } from "../controllers/customDesignController"
 
@@ -35,5 +36,6 @@ const router = Router()
 router.get("/options", getCustomDesignOptions)
 router.post("/upload", optionalAuth, tempUpload.single("image"), uploadTempCustomImage)
 router.post("/preview", optionalAuth, generateCustomPreview)
+router.delete("/temp", optionalAuth, discardTempCustomFiles)
 
 export default router
