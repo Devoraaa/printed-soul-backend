@@ -6,7 +6,6 @@ import { upload } from "../utils/upload"
 const router = Router()
 
 router.get("/:id/download", protect, authorize("admin", "superadmin"), downloadImage)
-router.get("/:id", serveImage)
 // Public: serve image
 router.get("/:id", serveImage)
 

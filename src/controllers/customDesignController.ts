@@ -12,6 +12,9 @@ import { Category } from "../models/Category"
 import { Brand } from "../models/Brand"
 import { Image } from "../models/Image"
 import { Product } from "../models/Product"
+import { Cart } from "../models/Cart"
+import { Order } from "../models/Order"
+import sharp from "sharp"
 
 export const getTempUploadDir = () => {
   const dir = path.join(getUploadDir(), "temp")
@@ -88,6 +91,12 @@ export const getCustomDesignOptions = asyncHandler(async (_req: Request, res: Re
  */
 export const uploadTempCustomImage = asyncHandler(async (req: any, res: Response, next: NextFunction) => {
   if (!req.file) return next(new ApiError(400, "Please upload an image file"))
+
+  const meta = await sharp(req.file.path).metadata().catch(() => null)
+  if (!meta || !["jpeg", "png", "webp"].includes(meta.format || "")) {
+    await fs.promises.unlink(req.file.path).catch(() => {})
+    return next(new ApiError(400, "File is not a valid JPEG, PNG or WebP image"))
+  }
 
   res.status(201).json(
     ApiResponse.success(
@@ -195,9 +204,63 @@ export async function cleanupTempCustomFiles(tempFilename?: string, previewFilen
     if (!name) continue
     const safeName = path.basename(name)
     const filePath = path.join(tempDir, safeName)
-    if (fs.existsSync(filePath)) {
+    if (fs.existsSync(filePath) && !(await isDesignFileInUse(safeName))) {
       await fs.promises.unlink(filePath).catch(() => {})
     }
+  }
+}
+
+/** A temp file is still needed while a cart, or an order not yet promoted, points at it. */
+async function isDesignFileInUse(name: string): Promise<boolean> {
+  const match = [{ "customDesign.tempFilename": name }, { "customDesign.previewFilename": name }]
+  const [inCart, inOrder] = await Promise.all([
+    Cart.exists({ items: { $elemMatch: { $or: match } } }),
+    Order.exists({
+      items: { $elemMatch: { $or: match, "customDesign.imageId": { $exists: false } } },
+    }),
+  ])
+  return Boolean(inCart || inOrder)
+}
+
+/** Removes abandoned uploads so anonymous visitors cannot fill the disk over time. */
+async function sweepTempUploads(): Promise<void> {
+  const maxAgeMs = 7 * 24 * 60 * 60 * 1000
+  const tempDir = getTempUploadDir()
+  for (const name of await fs.promises.readdir(tempDir)) {
+    const stats = await fs.promises.stat(path.join(tempDir, name)).catch(() => null)
+    if (stats?.isFile() && Date.now() - stats.mtimeMs > maxAgeMs) {
+      await cleanupTempCustomFiles(name)
+    }
+  }
+}
+
+setInterval(() => {
+  sweepTempUploads().catch((err) => console.error("Temp upload sweep failed:", err.message))
+}, 6 * 60 * 60 * 1000).unref()
+
+/**
+ * Keeps only the fields a client is allowed to set and confirms the artwork exists,
+ * so an order can never be placed without a print file.
+ */
+export function sanitizeCustomDesign(input: any) {
+  const tempFilename = path.basename(String(input?.tempFilename || ""))
+  if (!tempFilename || !fs.existsSync(path.join(getTempUploadDir(), tempFilename))) {
+    throw new ApiError(400, "Your uploaded design has expired. Please upload it again.")
+  }
+  const preview = input.previewFilename ? path.basename(String(input.previewFilename)) : undefined
+  const hasPreview = Boolean(preview && fs.existsSync(path.join(getTempUploadDir(), preview)))
+  return {
+    tempFilename,
+    previewFilename: hasPreview ? preview : undefined,
+    previewUrl: hasPreview ? `/uploads/temp/${preview}` : undefined,
+    originalName: input.originalName,
+    mimeType: input.mimeType,
+    size: input.size,
+    productType: input.productType,
+    categoryName: input.categoryName,
+    targetId: input.targetId,
+    targetName: input.targetName,
+    caseType: input.caseType,
   }
 }
 
@@ -222,7 +285,7 @@ export async function promoteCustomImagesForOrder(order: any): Promise<void> {
 
     const permFilename = `${order.orderNumber}-${safeTempName}`
     const destPath = path.join(permDir, permFilename)
-    await fs.promises.rename(srcPath, destPath)
+    await fs.promises.copyFile(srcPath, destPath)
 
     const stats = await fs.promises.stat(destPath)
     const imgDoc = await Image.create({
@@ -243,7 +306,7 @@ export async function promoteCustomImagesForOrder(order: any): Promise<void> {
       if (fs.existsSync(prevSrc)) {
         const prevPermName = `${order.orderNumber}-${safePreview}`
         const prevDest = path.join(permDir, prevPermName)
-        await fs.promises.rename(prevSrc, prevDest)
+        await fs.promises.copyFile(prevSrc, prevDest)
         item.customDesign.previewUrl = `/uploads/custom-orders/${prevPermName}`
         item.image = item.customDesign.previewUrl
       }

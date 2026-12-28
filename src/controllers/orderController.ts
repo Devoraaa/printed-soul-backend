@@ -13,7 +13,7 @@ import { delhiveryService } from "../services/delhiveryService"
 import { streamInvoicePdf } from "../services/invoiceService"
 import { User } from "../models/User"
 import mongoose from "mongoose"
-import { promoteCustomImagesForOrder, resolveCustomDesignTarget, cleanupTempCustomFiles } from "./customDesignController"
+import { promoteCustomImagesForOrder, resolveCustomDesignTarget, sanitizeCustomDesign } from "./customDesignController"
 // Customer & Guest: Create Order (Prepaid via PayU only)
 export const createOrder = asyncHandler(async (req: any, res: Response, next: NextFunction) => {
   const { items: guestItems, shippingAddress: guestAddress, shippingAddressId, notes, guestEmail, guestName, guestPhone } = req.body
@@ -68,28 +68,33 @@ for (const rawItem of orderItemsRaw) {
   if (rawItem.isCustom && rawItem.customDesign) {
     const { price: resolvedPrice, name: resolvedName } = await resolveCustomDesignTarget(rawItem.customDesign)
     const qty = Math.max(1, parseInt(rawItem.quantity, 10) || 1)
+    const customDesign = sanitizeCustomDesign(rawItem.customDesign)
 
     items.push({
       isCustom: true,
       name: resolvedName,
       price: resolvedPrice,
       quantity: qty,
-      image: rawItem.customDesign.previewUrl || `/uploads/temp/${rawItem.customDesign.tempFilename}`,
-      customDesign: rawItem.customDesign,
+      image: customDesign.previewUrl || `/uploads/temp/${customDesign.tempFilename}`,
+      customDesign,
     })
     continue
   }
 
-  const product = rawItem.productObj || await Product.findById(rawItem.productId || rawItem.product)
+  const product = await Product.findById(rawItem.productId || rawItem.product?._id || rawItem.product)
   if (!product) return next(new ApiError(404, "Product not found"))
-  if (product.stock < rawItem.quantity) {
+  const quantity = Number(rawItem.quantity)
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    return next(new ApiError(400, "Invalid quantity"))
+  }
+  if (product.stock < quantity) {
     return next(new ApiError(400, `Insufficient stock for ${product.name}`))
   }
   items.push({
     product: product._id,
     name: product.name,
     price: product.price,
-    quantity: rawItem.quantity,
+    quantity,
   })
 }
 
@@ -247,7 +252,10 @@ export const handlePayuCallback = asyncHandler(async (req: Request, res: Respons
       console.error("Delhivery auto-push error:", delErr.message)
     }
     // ────────────────────────────────────────────────────────────────────
-    await promoteCustomImagesForOrder(order)
+    // A file problem must never stop a paid order from being saved
+    await promoteCustomImagesForOrder(order).catch((err) =>
+      console.error(`Custom artwork promotion failed for ${order.orderNumber}:`, err.message)
+    )
     await order.save()
 
     const user = order.user as any
@@ -264,12 +272,6 @@ export const handlePayuCallback = asyncHandler(async (req: Request, res: Respons
       note: "PayU Payment failed or cancelled",
     })
     await order.save()
-
-    for (const item of order.items || []) {
-      if (item.isCustom && item.customDesign && !item.customDesign.imageId) {
-        cleanupTempCustomFiles(item.customDesign.tempFilename, item.customDesign.previewFilename).catch(() => {})
-      }
-    }
 
     return res.redirect(`${clientOrigin}/track?query=${order.orderNumber}&payment=failed`)
   }

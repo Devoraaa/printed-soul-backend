@@ -4,7 +4,7 @@ import { Product } from "../models/Product"
 import { ApiError } from "../api/ApiError"
 import { ApiResponse } from "../api/ApiResponse"
 import { asyncHandler } from "../api/asyncHandler"
-import { resolveCustomDesignTarget, cleanupTempCustomFiles } from "./customDesignController"
+import { resolveCustomDesignTarget, cleanupTempCustomFiles, sanitizeCustomDesign } from "./customDesignController"
 
 export const getCart = asyncHandler(async (req: any, res: Response) => {
   const cart = await Cart.findOne({ user: req.user.id })
@@ -32,7 +32,7 @@ export const addToCart = asyncHandler(async (req: any, res: Response, next: Next
     cart.items.push({
       isCustom: true,
       name: resolvedName,
-      customDesign,
+      customDesign: sanitizeCustomDesign(customDesign),
       quantity: parsedQuantity,
       price: resolvedPrice,
     })
